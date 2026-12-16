@@ -46,6 +46,19 @@ Check one GitHub repository:
 versioncheck github samtools/samtools --current 1.20
 ```
 
+GitHub checks search both releases and tags. A newer tag can be selected even
+when the repository has published releases. If a release and a tag normalize to
+the same version, the result keeps the release URL and publication date.
+
+The GitHub provider ignores the exact tag names `current`, `dev`, `edge`, `latest`,
+`main`, `master`, `nightly`, `rolling`, and `stable`, regardless of case. Versioned
+tags such as `v1.2-stable` remain eligible. Use `--version-pattern` or the YAML
+`version_pattern` field to restrict both sources to a specific naming scheme.
+
+Draft releases and their matching tags are always excluded. Use
+`--include-prereleases` or `include_prereleases: true` to include prereleases.
+If either GitHub request fails, the check reports `unknown`.
+
 Check one conda package:
 
 ```bash

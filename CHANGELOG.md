@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- Search GitHub releases and tags together, prefer release metadata for duplicate versions, and ignore generic tag names
 - Update `isort` dev dependency version to `9.0.1`
 
 ## [1.1.0] - 2026-08-05
