@@ -13,10 +13,21 @@ import requests
 from versioncheck.errors import NetworkError, ProviderError
 from versioncheck.models import SourceName, ToolSpec, VersionCandidate
 from versioncheck.providers.base import VersionProvider
-from versioncheck.versioning import make_version_candidate
+from versioncheck.versioning import make_version_candidate, normalize_version
 
 _GITHUB_API_BASE_URL = "https://api.github.com"
 _GITHUB_ACCEPT_HEADER = "application/vnd.github+json"
+_GENERIC_TAGS = {
+    "current",
+    "dev",
+    "edge",
+    "latest",
+    "main",
+    "master",
+    "nightly",
+    "rolling",
+    "stable",
+}
 
 
 class _ResponseLike(Protocol):
@@ -61,7 +72,7 @@ class GitHubProvider(VersionProvider):
             self._session.headers.update({"Authorization": f"Bearer {github_token}"})
 
     def list_versions(self, spec: ToolSpec) -> list[VersionCandidate]:
-        """Return GitHub release candidates, falling back to tags if needed."""
+        """Combine releases and tags, preferring release metadata for each version."""
 
         if spec.source != self.source_name:
             raise ProviderError(
@@ -69,19 +80,23 @@ class GitHubProvider(VersionProvider):
             )
 
         owner, repository = _parse_repository(spec.package)
-        releases = self._list_release_candidates(owner, repository, spec)
-        if releases:
-            return releases
+        candidates, excluded_versions = self._list_release_candidates(
+            owner, repository, spec
+        )
+        for tag in self._list_tag_candidates(owner, repository, spec):
+            if tag.normalized_version not in excluded_versions:
+                candidates.setdefault(tag.normalized_version, tag)
 
-        return self._list_tag_candidates(owner, repository, spec)
+        return list(candidates.values())
 
     def _list_release_candidates(
         self, owner: str, repository: str, spec: ToolSpec
-    ) -> list[VersionCandidate]:
+    ) -> tuple[dict[str, VersionCandidate], set[str]]:
         release_payloads = self._get_paginated_json(
             f"/repos/{owner}/{repository}/releases", spec.package
         )
-        candidates: list[VersionCandidate] = []
+        candidates: dict[str, VersionCandidate] = {}
+        excluded_versions: set[str] = set()
 
         for payload in release_payloads:
             if not isinstance(payload, Mapping):
@@ -90,17 +105,24 @@ class GitHubProvider(VersionProvider):
                     "expected an object"
                 )
 
-            if payload.get("draft") is True:
-                continue
-            if payload.get("prerelease") is True and not spec.include_prereleases:
+            tag_name = payload.get("tag_name")
+            is_draft = payload.get("draft") is True
+            is_prerelease = payload.get("prerelease") is True
+            if is_draft or (is_prerelease and not spec.include_prereleases):
+                # The tags endpoint has no draft or prerelease flags.
+                if isinstance(tag_name, str):
+                    version = normalize_version(tag_name, spec.version_pattern)
+                    if version is not None:
+                        excluded_versions.add(version)
                 continue
 
-            tag_name = payload.get("tag_name")
             if not isinstance(tag_name, str):
                 raise ProviderError(
                     f"Malformed GitHub release payload for {spec.package}: "
                     "missing tag_name"
                 )
+            if tag_name.strip().casefold() in _GENERIC_TAGS:
+                continue
 
             candidate = make_version_candidate(
                 tag_name,
@@ -109,15 +131,15 @@ class GitHubProvider(VersionProvider):
                 released_at=_parse_datetime(payload.get("published_at"), spec.package),
                 metadata={
                     "kind": "release",
-                    "draft": payload.get("draft") is True,
-                    "prerelease": payload.get("prerelease") is True,
+                    "draft": is_draft,
+                    "prerelease": is_prerelease,
                 },
                 version_pattern=spec.version_pattern,
             )
             if candidate is not None:
-                candidates.append(candidate)
+                candidates.setdefault(candidate.normalized_version, candidate)
 
-        return candidates
+        return candidates, excluded_versions
 
     def _list_tag_candidates(
         self, owner: str, repository: str, spec: ToolSpec
@@ -139,6 +161,8 @@ class GitHubProvider(VersionProvider):
                 raise ProviderError(
                     f"Malformed GitHub tag payload for {spec.package}: missing name"
                 )
+            if tag_name.strip().casefold() in _GENERIC_TAGS:
+                continue
 
             candidate = make_version_candidate(
                 tag_name,
