@@ -50,7 +50,7 @@ class FailingSession:
         raise requests.RequestException("connection failed")
 
 
-def test_list_versions_reads_github_releases():
+def test_list_versions_prefers_release_metadata_for_duplicate_versions():
     session = FakeSession(
         [
             FakeResponse(
@@ -65,7 +65,8 @@ def test_list_versions_reads_github_releases():
                         "prerelease": False,
                     }
                 ]
-            )
+            ),
+            FakeResponse([{"name": "v1.2.0"}, {"name": "1.2.0"}]),
         ]
     )
     provider = GitHubProvider(session=session, api_base_url="https://api.example")
@@ -86,11 +87,12 @@ def test_list_versions_reads_github_releases():
     assert candidates[0].released_at.year == 2024
     assert candidates[0].metadata["kind"] == "release"
     assert session.requests == [
-        ("https://api.example/repos/samtools/samtools/releases", 20.0)
+        ("https://api.example/repos/samtools/samtools/releases", 20.0),
+        ("https://api.example/repos/samtools/samtools/tags", 20.0),
     ]
 
 
-def test_check_uses_mocked_github_release_end_to_end():
+def test_check_selects_release_when_only_newer_tag_is_a_prerelease():
     session = FakeSession(
         [
             FakeResponse(
@@ -105,7 +107,8 @@ def test_check_uses_mocked_github_release_end_to_end():
                         "prerelease": False,
                     }
                 ]
-            )
+            ),
+            FakeResponse([{"name": "v1.1.0"}, {"name": "v1.3.0rc1"}]),
         ]
     )
     provider = GitHubProvider(session=session, api_base_url="https://api.example")
@@ -123,6 +126,66 @@ def test_check_uses_mocked_github_release_end_to_end():
     assert result.message is None
 
 
+def test_check_selects_newer_tag_matching_version_pattern():
+    session = FakeSession(
+        [
+            FakeResponse([{"tag_name": "tool-v1.0"}, {"tag_name": "other-v3.0"}]),
+            FakeResponse(
+                [
+                    {"name": "tool-v1.1"},
+                    {"name": "tool-1.1"},
+                    {"name": "other-v4.0"},
+                ]
+            ),
+        ]
+    )
+    provider = GitHubProvider(session=session)
+    spec = ToolSpec(
+        name="tool",
+        source="github",
+        package="owner/repo",
+        current_version="1.0",
+        version_pattern=r"^tool-(v?\d+\.\d+)$",
+    )
+
+    result = provider.check(spec)
+
+    assert result.latest_version == "1.1"
+    assert result.status == "outdated"
+    assert [candidate.version for candidate in result.candidates] == [
+        "tool-v1.0",
+        "tool-v1.1",
+    ]
+
+
+def test_list_versions_ignores_generic_tag_names_on_both_endpoints():
+    session = FakeSession(
+        [
+            FakeResponse([{"tag_name": "LATEST"}, {"tag_name": "v1.0"}]),
+            FakeResponse(
+                [
+                    {"name": "Stable"},
+                    {"name": "latest"},
+                    {"name": "current"},
+                    {"name": "dev"},
+                    {"name": "edge"},
+                    {"name": "main"},
+                    {"name": "master"},
+                    {"name": "nightly"},
+                    {"name": "rolling"},
+                    {"name": "v1.1-stable"},
+                ]
+            ),
+        ]
+    )
+    provider = GitHubProvider(session=session)
+    spec = ToolSpec(name="tool", source="github", package="owner/repo")
+
+    candidates = provider.list_versions(spec)
+
+    assert [candidate.version for candidate in candidates] == ["v1.0", "v1.1-stable"]
+
+
 def test_list_versions_ignores_drafts_and_prereleases_by_default():
     session = FakeSession(
         [
@@ -138,13 +201,17 @@ def test_list_versions_ignores_drafts_and_prereleases_by_default():
                         "draft": False,
                         "prerelease": True,
                     },
+                    {"tag_name": "v2.0.0", "prerelease": True},
                     {
                         "tag_name": "v1.0.0",
                         "draft": False,
                         "prerelease": False,
                     },
                 ]
-            )
+            ),
+            FakeResponse(
+                [{"name": "v3.0.0"}, {"name": "v2.0.0rc1"}, {"name": "2.0.0"}]
+            ),
         ]
     )
     provider = GitHubProvider(session=session, api_base_url="https://api.example")
@@ -171,7 +238,8 @@ def test_list_versions_can_include_github_prereleases():
                         "prerelease": False,
                     },
                 ]
-            )
+            ),
+            FakeResponse([{"name": "v2.0.0rc1"}]),
         ]
     )
     provider = GitHubProvider(session=session, api_base_url="https://api.example")
@@ -190,7 +258,7 @@ def test_list_versions_can_include_github_prereleases():
     ]
 
 
-def test_list_versions_falls_back_to_tags_when_releases_are_empty():
+def test_list_versions_reads_tags_when_releases_are_empty():
     session = FakeSession(
         [
             FakeResponse([]),
@@ -231,6 +299,11 @@ def test_list_versions_handles_github_pagination():
                 },
             ),
             FakeResponse([{"tag_name": "v1.1.0"}]),
+            FakeResponse(
+                [{"name": "v1.1.0"}],
+                headers={"Link": '<?page=2>; rel="next"'},
+            ),
+            FakeResponse([{"name": "v1.2.0"}]),
         ]
     )
     provider = GitHubProvider(session=session, api_base_url="https://api.example")
@@ -241,10 +314,13 @@ def test_list_versions_handles_github_pagination():
     assert [candidate.normalized_version for candidate in candidates] == [
         "1.0.0",
         "1.1.0",
+        "1.2.0",
     ]
     assert session.requests == [
         ("https://api.example/repos/samtools/samtools/releases", 20.0),
         ("https://api.example/page2", 20.0),
+        ("https://api.example/repos/samtools/samtools/tags", 20.0),
+        ("https://api.example/repos/samtools/samtools/tags?page=2", 20.0),
     ]
 
 
@@ -256,6 +332,7 @@ def test_list_versions_resolves_relative_github_pagination_links():
                 headers={"Link": '<?page=2>; rel="next"'},
             ),
             FakeResponse([{"tag_name": "v1.1.0"}]),
+            FakeResponse([]),
         ]
     )
     provider = GitHubProvider(session=session, api_base_url="https://api.example")
@@ -270,6 +347,7 @@ def test_list_versions_resolves_relative_github_pagination_links():
     assert session.requests == [
         ("https://api.example/repos/samtools/samtools/releases", 20.0),
         ("https://api.example/repos/samtools/samtools/releases?page=2", 20.0),
+        ("https://api.example/repos/samtools/samtools/tags", 20.0),
     ]
 
 
@@ -395,6 +473,25 @@ def test_check_returns_structured_http_error():
     assert result.status == "unknown"
     assert result.message == (
         "GitHub API request failed for samtools/samtools: HTTP 404: Not Found"
+    )
+
+
+def test_check_reports_unknown_when_tags_fail_after_releases_succeed():
+    session = FakeSession(
+        [
+            FakeResponse([{"tag_name": "v1.0"}]),
+            FakeResponse({"message": "Service Unavailable"}, status_code=503),
+        ]
+    )
+    provider = GitHubProvider(session=session)
+    spec = ToolSpec(name="tool", source="github", package="owner/repo")
+
+    result = provider.check(spec)
+
+    assert result.status == "unknown"
+    assert result.latest_version is None
+    assert result.message == (
+        "GitHub API request failed for owner/repo: HTTP 503: Service Unavailable"
     )
 
 
