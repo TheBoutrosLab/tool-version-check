@@ -8,6 +8,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-16
+
 ### Changed
 
 - Search GitHub releases and tags together, prefer release metadata for duplicate versions, and ignore generic tag names
@@ -45,3 +47,5 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 [1.0.1]: https://github.com/TheBoutrosLab/tool-version-check/compare/v1.0.0...v1.0.1
 [1.0.2]: https://github.com/TheBoutrosLab/tool-version-check/compare/v1.0.1...v1.0.2
 [1.1.0]: https://github.com/TheBoutrosLab/tool-version-check/compare/v1.0.2...v1.1.0
+[1.2.0]: https://github.com/TheBoutrosLab/tool-version-check/compare/v1.1.0...v1.2.0
+[unreleased]: https://github.com/TheBoutrosLab/tool-version-check/compare/v1.2.0...HEAD
